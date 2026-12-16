@@ -1,4 +1,4 @@
-import { AVATAR_MAX_LEN, ID_PATTERN, POSE_BOUNDS } from "./constants.js";
+import { AVATAR_MAX_LEN, CARRY_PATTERN, ID_PATTERN, POSE_BOUNDS } from "./constants.js";
 import type { PlayerState } from "./rooms/schema/WorldState.js";
 
 // Presence: what the other clients need to draw a player in the world (client remotePlayers.js).
@@ -21,11 +21,13 @@ export function applyPose(p: PlayerState, msg: unknown): void {
   if (finite(m.speed)) p.speed = clamp(m.speed, 0, b.speed);
 }
 
-// `loadout` { world }: the world the player is in ("" = the hub; clients only draw players in
-// their own world).
+// `loadout` { world, pet, carry }, each optional: the world the player is in ("" = the hub; clients
+// only draw players in their own), the equipped pet and the bricks in their stack ("" = none).
 export function applyLoadout(p: PlayerState, msg: unknown): void {
-  const w = (msg as { world?: unknown } | null | undefined)?.world;
-  if (w === "" || isId(w)) p.world = w as string;
+  const m = (msg ?? {}) as { world?: unknown; pet?: unknown; carry?: unknown };
+  if (m.world === "" || isId(m.world)) p.world = m.world as string;
+  if (m.pet === "" || isId(m.pet)) p.pet = m.pet as string;
+  if (typeof m.carry === "string" && CARRY_PATTERN.test(m.carry)) p.carry = m.carry;
 }
 
 // `setAvatar` { avatar }: the Bloxity look as an opaque JSON string ("" = default), length-capped.

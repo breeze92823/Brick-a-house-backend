@@ -21,7 +21,7 @@ describe("lobby rules", () => {
     assert.strictEqual(l.startsAt, LOBBY_CONFIG_MS);
     assert.strictEqual(claim(lobbies, "villa", "b", HOST, 0), "taken");
     assert.strictEqual(claim(lobbies, "bungalow", "a", HOST, 0), "busy", "one lobby per player");
-    assert.strictEqual(claim(lobbies, "castle", "c", HOST, 0), "pad");
+    assert.strictEqual(claim(lobbies, "spaceship", "c", HOST, 0), "pad");
     assert.strictEqual(claim(lobbies, "__proto__", "c", HOST, 0), "pad");
   });
 

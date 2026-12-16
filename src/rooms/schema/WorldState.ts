@@ -17,6 +17,8 @@ export const PlayerState = schema(
     emote: t.string().default(""), // Bloxity emote id being played, "" = none
     uid: t.string().default(""), // verified Bloxity id ("" = guest): matches chat lines and friends
     avatar: t.string().default(""), // Bloxity look JSON { equipped, proportions, skin }, "" = default
+    pet: t.string().default(""), // equipped pet id (client PETS), "" = none
+    carry: t.string().default(""), // carried bricks, bottom up: a letter = plain clay shade, 1..3 = shiny kind
   },
   "PlayerState",
 );
@@ -63,6 +65,7 @@ export const SiteState = schema(
     kinds: t.array("uint8"), // brick kind per laid piece (0 plain .. 3 rainbow)
     rebuilds: t.uint8().default(0), // how many times this team smashed and rebuilt
     smashBy: t.string().default(""), // sessionId that swung the wrecking ball
+    stack: t.uint16().default(0), // plain bricks on the Team Stack pallet by the house (stackDrop / stackTake)
   },
   "SiteState",
 );

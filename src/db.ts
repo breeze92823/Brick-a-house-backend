@@ -39,6 +39,13 @@ export interface PlayerDoc {
   videoOwned?: string[];
   music?: boolean;
   sfx?: boolean;
+  rebirths?: number; // rebirths taken (each a permanent coin bonus)
+  perfects?: number; // PERFECT lays, all time (quests)
+  shinies?: number; // shiny bricks laid, all time (quests)
+  dropped?: number; // bricks dropped on a Team Stack, all time (quests)
+  stars?: number; // house rating stars earned, all time (quests)
+  questRound?: number[]; // per quest slot: how many quests of that slot were claimed
+  questBase?: number[]; // per quest slot: the stat's value when its current quest began
   // Written by the server only, never by saveProgress: the free spin clock (spin.ts) and the daily
   // reward streak (daily.ts).
   nextFreeSpin?: number; // epoch ms

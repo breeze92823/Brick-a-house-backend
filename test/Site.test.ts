@@ -3,8 +3,8 @@ import type { ColyseusTestServer } from "@colyseus/testing";
 
 import type appConfig from "../src/app.config.js";
 import { WorldState } from "../src/rooms/schema/WorldState.js";
-import { LOBBY_FULL_MS, SITE_AFK_DROP_MS, SITE_AFK_WARN_MS, SITE_NOBODY } from "../src/constants.js";
-import { checkIdle, createSite, lay, leaveSite, rebuild, rewards, setPlan, smash, touch } from "../src/site.js";
+import { LOBBY_FULL_MS, SITE_AFK_DROP_MS, SITE_AFK_WARN_MS, SITE_NOBODY, SITE_STACK_MAX } from "../src/constants.js";
+import { checkIdle, createSite, lay, leaveSite, rebuild, rewards, setPlan, smash, stackDrop, stackTake, touch } from "../src/site.js";
 import { sleep } from "./fakePlayers.js";
 import { testServer } from "./server.js";
 
@@ -36,6 +36,28 @@ describe("site rules", () => {
     assert.strictEqual(site.phase, "building");
     assert.strictEqual(setPlan(site, rt, PLAN), null, "a teammate's matching plan is fine");
     assert.strictEqual(setPlan(site, rt, { pieces: 12, layers: [6, 12], stages: [12] }), "plan");
+  });
+
+  it("keeps a Team Stack: drops fill it up to the cap, takes pay the droppers back", () => {
+    const { site, rt } = build("a", "b");
+    assert.strictEqual(stackDrop(site, rt, "zz", { n: 5 }, 0), null, "not a member");
+    assert.strictEqual(stackDrop(site, rt, "a", { n: 0 }, 0), null);
+    assert.strictEqual(stackDrop(site, rt, "a", { n: "5" }, 0), null);
+    assert.strictEqual(stackDrop(site, rt, "a", { n: 6 }, 0), 6);
+    assert.strictEqual(stackDrop(site, rt, "b", { n: 4 }, 0), 4);
+    assert.strictEqual(site.stack, 10);
+    // b takes 8: the oldest 6 are a's (a is paid for them), then 2 of b's own (nobody is paid).
+    const r = stackTake(site, rt, "b", { n: 8 }, 0)!;
+    assert.strictEqual(r.got, 8);
+    assert.deepStrictEqual([...r.helped], [[0, 6]]);
+    assert.strictEqual(site.stack, 2);
+    assert.strictEqual(stackTake(site, rt, "a", { n: 50 }, 0)!.got, 2, "only what is there");
+    assert.strictEqual(stackTake(site, rt, "a", { n: 5 }, 0)!.got, 0);
+    for (let i = 0; i < 3; i++) stackDrop(site, rt, "a", { n: 60 }, 0);
+    assert.strictEqual(site.stack, SITE_STACK_MAX, "capped");
+    assert.strictEqual(stackDrop(site, rt, "a", { n: 5 }, 0), 0, "full");
+    site.phase = "done";
+    assert.strictEqual(stackDrop(site, rt, "a", { n: 1 }, 0), null, "only while building");
   });
 
   it("splits every layer of the stage into one run per member", () => {

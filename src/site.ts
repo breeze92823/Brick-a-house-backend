@@ -9,6 +9,8 @@ import {
   SITE_MAX_STAGES,
   SITE_NOBODY,
   SITE_SHARED,
+  SITE_STACK_MAX,
+  SITE_STACK_MOVE_MAX,
 } from "./constants.js";
 import { SiteState } from "./rooms/schema/WorldState.js";
 
@@ -38,6 +40,7 @@ export type Runtime = {
   lastAct: number[]; // per crew slot: last lay / busy ping (server ms)
   lastLay: number[]; // per crew slot: last accepted lay (server ms)
   warned: boolean[]; // per crew slot: got the AFK warning since its last action
+  stackBy: number[]; // the Team Stack's bricks by who dropped them (crew slot), oldest first
 };
 
 export function createSite(id: string, house: string, difficulty: string, crew: { id: string; name: string }[], now: number): { site: SiteState; rt: Runtime } {
@@ -52,7 +55,7 @@ export function createSite(id: string, house: string, difficulty: string, crew: 
     site.afk.push(false);
     site.counts.push(0);
   }
-  const rt: Runtime = { layerEnds: [], laidFlags: new Uint8Array(0), lastAct: crew.map(() => now), lastLay: crew.map(() => 0), warned: crew.map(() => false) };
+  const rt: Runtime = { layerEnds: [], laidFlags: new Uint8Array(0), lastAct: crew.map(() => now), lastLay: crew.map(() => 0), warned: crew.map(() => false), stackBy: [] };
   return { site, rt };
 }
 
@@ -244,6 +247,37 @@ export function rewards(site: SiteState): { sessionId: string; slot: number; lai
     const share = Math.min(1, laid / (fair * SITE_FULL_SHARE));
     return { sessionId: site.crew[slot], slot, laid, full: share >= 1, share: Math.round(share * 1000) / 1000 };
   });
+}
+
+// Team Stack. `stackDrop` { n }: the sender unloads n plain bricks onto the pallet; returns how
+// many fit (0..n), or null when refused (not a member / nothing to build). Counts as working.
+export function stackDrop(site: SiteState, rt: Runtime, sessionId: string, msg: unknown, now: number): number | null {
+  const slot = slotOf(site, sessionId);
+  if (slot < 0 || site.phase !== "building") return null;
+  const raw = (msg as { n?: unknown } | null)?.n;
+  if (!Number.isInteger(raw) || (raw as number) < 1) return null;
+  const n = Math.min(raw as number, SITE_STACK_MOVE_MAX, SITE_STACK_MAX - site.stack);
+  if (n <= 0) return 0;
+  site.stack = site.stack + n;
+  for (let i = 0; i < n; i++) rt.stackBy.push(slot);
+  touch(site, rt, slot, now);
+  return n;
+}
+
+// `stackTake` { n }: the sender takes up to n bricks off the pallet (oldest first). Returns how many
+// it got and, per other crew slot, how many of theirs were used (they earn helper Coins).
+export function stackTake(site: SiteState, rt: Runtime, sessionId: string, msg: unknown, now: number): { got: number; helped: Map<number, number> } | null {
+  const slot = slotOf(site, sessionId);
+  if (slot < 0 || site.phase !== "building") return null;
+  const raw = (msg as { n?: unknown } | null)?.n;
+  if (!Number.isInteger(raw) || (raw as number) < 1) return null;
+  const got = Math.min(raw as number, SITE_STACK_MOVE_MAX, site.stack);
+  const helped = new Map<number, number>();
+  if (got <= 0) return { got: 0, helped };
+  site.stack = site.stack - got;
+  for (const by of rt.stackBy.splice(0, got)) if (by !== slot && site.crew[by]) helped.set(by, (helped.get(by) ?? 0) + 1);
+  touch(site, rt, slot, now);
+  return { got, helped };
 }
 
 // `smash`: any member knocks the finished house down (everyone plays the wrecking ball).

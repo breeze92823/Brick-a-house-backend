@@ -8,6 +8,8 @@ export const PFP_MAX_LEN = 512;
 // Presence (presence.ts): the Bloxity avatar JSON relayed for the others to draw, and the pose
 // bounds (position within +-`xy` m, speed in m/s).
 export const AVATAR_MAX_LEN = 3000;
+// Carried bricks, one character each (client site/carry.js MAX = 72).
+export const CARRY_PATTERN = /^[a-z1-3]{0,72}$/;
 export const POSE_BOUNDS = { xy: 5000, speed: 2000 };
 
 // Colyseus drops the whole connection for a WebSocket message above this (default 4 KB).
@@ -48,6 +50,8 @@ export const LOBBY_PADS: Record<string, { max: number }> = {
   bungalow: { max: 4 },
   villa: { max: 4 },
   penthouse: { max: 4 },
+  mansion: { max: 4 },
+  castle: { max: 4 },
 };
 export const LOBBY_DIFFICULTIES = ["normal", "medium", "hard"] as const;
 export type LobbyDifficulty = (typeof LOBBY_DIFFICULTIES)[number];
@@ -77,6 +81,10 @@ export const SITE_AFK_WARN_MS = 45_000;
 export const SITE_AFK_DROP_MS = 90_000;
 // A member whose share of the laid pieces reaches this fraction of an even split gets the full reward.
 export const SITE_FULL_SHARE = 0.6;
+// Team Stack (client SITE.stack): the pallet holds at most SITE_STACK_MAX bricks; one drop / take
+// moves at most SITE_STACK_MOVE_MAX (a full backpack of the best tool).
+export const SITE_STACK_MAX = 80;
+export const SITE_STACK_MOVE_MAX = 60;
 
 // --- Bloxity (identity.ts, bloxity.ts) ----------------------------------
 export const BLOXITY_API_URL = process.env.BLOXITY_API_URL || "https://api.bloxity.io";
@@ -114,6 +122,8 @@ export const HOUSES: Record<string, { wins: number; minSeconds: number }> = {
   bungalow: { wins: 2, minSeconds: 15 },
   villa: { wins: 3, minSeconds: 20 },
   penthouse: { wins: 5, minSeconds: 30 },
+  mansion: { wins: 8, minSeconds: 45 },
+  castle: { wins: 12, minSeconds: 60 },
 };
 export const DIFFICULTY_MULT: Record<string, number> = { normal: 1, medium: 2.25, hard: 4.5 }; // client LOBBY.difficulties
 export const BRICKS_PER_S = 30; // beyond the best tool, class and machine together

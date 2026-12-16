@@ -46,7 +46,8 @@ function sanitizeLevels(raw: unknown): Record<string, number> {
 // The client's `profile` (save.js), by kind of value. nextFreeSpin, lastDaily and dailyStreak are
 // NOT here: the server owns them (spin.ts, daily.ts), so a save can't move them.
 const AMOUNTS = ["coins", "wins", "coinsEarned"] as const;
-const COUNTS = ["spins", "freeSpins", "housesBuilt", "bricksLaid", "hatched"] as const;
+const COUNTS = ["spins", "freeSpins", "housesBuilt", "bricksLaid", "hatched", "rebirths", "perfects", "shinies", "dropped", "stars"] as const;
+const QUEST_SLOTS = 3; // client QUESTS: three quests at a time (questRound / questBase per slot)
 const FLAGS = ["holdPlace", "toss", "music", "sfx"] as const;
 const LISTS = ["trowels", "machines", "classes", "codes", "tools", "videoOwned"] as const;
 const PICKS = ["equippedPet", "trowel", "machine", "className", "tool"] as const; // an id, or null = none
@@ -69,5 +70,9 @@ export function sanitizeProgress(raw: unknown): Partial<PlayerDoc> | null {
   if (finite(raw.savedAt)) out.savedAt = clampNum(raw.savedAt, Number.MAX_SAFE_INTEGER);
   if (raw.pets !== undefined) out.pets = sanitizePets(raw.pets);
   if (raw.upgrades !== undefined) out.upgrades = sanitizeLevels(raw.upgrades);
+  for (const k of ["questRound", "questBase"] as const) {
+    const a = raw[k];
+    if (Array.isArray(a)) out[k] = a.slice(0, QUEST_SLOTS).map((v) => (finite(v) ? clampInt(v, COUNT_MAX) : 0));
+  }
   return out as Partial<PlayerDoc>;
 }
