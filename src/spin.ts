@@ -1,42 +1,21 @@
-import { SPIN_CAP, SPIN_EVERY_MS, SPIN_START, SPIN_WEDGES, SPINS_MAX } from "./constants.js";
-import { finite, clampInt } from "./sanitize.js";
+import { SPIN_EVERY_MS } from "./constants.js";
+import { finite, clampNum } from "./sanitize.js";
 
-// The Spin wheel is the one server-authoritative system: the server owns each player's spin count
-// and free-spin clock and rolls every spin, so a client can neither give itself spins nor pick its
-// prize. The client only animates the result and grants the prize into its own (saved) state.
-
+// The wheel's free spin (client WHEEL): the clock is the server's, so a changed device clock or an
+// edited save can't bring it forward. Spins bought with Coins or banked from codes and the prize
+// itself are the client's, like the rest of its progress.
 export interface SpinState {
-  spins: number; // spins ready to use
-  nextAt: number; // epoch ms the next free spin arrives (while below SPIN_CAP)
+  nextFreeSpin: number; // epoch ms, 0 = ready
 }
 
-// One free spin per SPIN_EVERY_MS of real time (online or not) until SPIN_CAP are stored. While
-// capped the clock waits, so the next free spin is a full interval after one is used.
-export function accrue(s: SpinState, now: number): void {
-  while (s.spins < SPIN_CAP && now >= s.nextAt) {
-    s.spins++;
-    s.nextAt += SPIN_EVERY_MS;
-  }
-  if (s.spins >= SPIN_CAP) s.nextAt = now + SPIN_EVERY_MS;
+// A saved doc's clock (none = ready). One further ahead than an interval can only be bad: cap it.
+export function readSpin(doc: { nextFreeSpin?: unknown } | null, now: number): SpinState {
+  return { nextFreeSpin: finite(doc?.nextFreeSpin) ? clampNum(doc.nextFreeSpin as number, now + SPIN_EVERY_MS) : 0 };
 }
 
-// A saved doc's spin fields (a doc from before the wheel, or a new player, starts fresh).
-export function spinStateFrom(doc: { spins?: unknown; spinAt?: unknown } | null, now: number): SpinState {
-  const fresh = { spins: SPIN_START, nextAt: now + SPIN_EVERY_MS };
-  if (!doc || !finite(doc.spins) || !finite(doc.spinAt)) return fresh;
-  // A clock further ahead than one interval can only be a bad value: cap it.
-  const s = { spins: clampInt(doc.spins, SPINS_MAX), nextAt: Math.min(doc.spinAt, now + SPIN_EVERY_MS) };
-  accrue(s, now);
-  return s;
-}
-
-// A wedge by weight. `rand` in [0, 1) (tests pass their own).
-export function rollWedge(rand = Math.random()): (typeof SPIN_WEDGES)[number] {
-  const total = SPIN_WEDGES.reduce((n, w) => n + w.weight, 0);
-  let r = rand * total;
-  for (const w of SPIN_WEDGES) {
-    if (r < w.weight) return w;
-    r -= w.weight;
-  }
-  return SPIN_WEDGES[SPIN_WEDGES.length - 1];
+// Takes the free spin when it is ready, and restarts the clock.
+export function claimSpin(s: SpinState, now: number): boolean {
+  if (now < s.nextFreeSpin) return false;
+  s.nextFreeSpin = now + SPIN_EVERY_MS;
+  return true;
 }

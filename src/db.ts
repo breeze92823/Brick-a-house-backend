@@ -1,58 +1,59 @@
 import { MongoClient, type Collection } from "mongodb";
 
-import { LEADERBOARD_STATS } from "./constants.js";
-
 // Bloxity Legion hosting injects MONGODB_URI per game+channel -- an isolated database with
 // scoped credentials. A local `npm start` normally has no Mongo reachable, so a missing or
 // unreachable URI must degrade to "no persistence" rather than crash the room.
 
-// The persisted client state (what `saveProgress` carries, see sanitize.ts). The client keeps
-// nothing in the browser: this document is the player's only save.
+// The persisted client state: the client's `profile` (save.js), as sent by `saveProgress` (see
+// sanitize.ts). Signed-in players only; the client also keeps a copy in localStorage for offline play.
 export interface PlayerDoc {
   _id: string; // Bloxity user id -- see WorldRoom.ts (guests are never saved)
   username?: string; // display name as of the last save
-  trophies?: number; // Wins (the HUD's trophy counter, the shop currency)
-  gems?: number;
-  energy?: number; // lightning (rebirth.js), the race speed
-  rebirths?: number;
-  autoRebirth?: boolean;
-  bestDistance?: number; // personal best race, studs (only ever goes up)
-  playtime?: number; // s with the game visible
-  boats?: string[]; // owned boat ids (client BOATS.list)
-  boat?: string; // the equipped boat (an owned one)
-  engines?: string[]; // owned engine ids (client engine.js ENGINES)
-  engine?: string; // the equipped engine, "" = none
-  partners?: string[]; // owned partner ids (client PARTNER.partners)
-  partner?: string; // the equipped partner, "" = none
-  trails?: string[]; // owned trail ids (client TRAILS.list)
-  trail?: string; // the equipped trail, "" = none
-  pets?: SavedPet[]; // owned pets (client pets.js), at most PETS_MAX
-  petSlots?: number; // pets equipped at once
-  petStorage?: number; // pets owned at most
-  eggsSeen?: string[]; // pet kinds ever hatched (client eggs.js: the NEW! tag)
-  world?: string; // the world the player was in (client worlds.js WORLDS), "" = the start world
-  worldsUnlocked?: string[]; // worlds whose portal requirement was met once (they stay open)
-  giftTime?: number; // Online Gifts clock, s online this round
-  giftsClaimed?: number[]; // GIFTS.list indexes claimed this round
-  potions?: Record<string, number>; // potion id -> count (gifts.js)
-  lastSeen?: number; // epoch ms of the last activity
-  // Spin wheel (spin.ts): written only by the server's `spin` handler, never by saveProgress.
-  spins?: number; // spins ready to use
-  spinAt?: number; // epoch ms the next free spin arrives
-  // Daily Reward (daily.ts): written by the server only, never by saveProgress.
-  dailyDay?: number; // days unlocked this cycle
-  dailyLast?: number; // UTC day index of the last unlock
-  dailyClaimed?: number[]; // claimed day indexes this cycle
+  savedAt?: number; // the client's stamp of this save (it detects a save from another device by it)
+  coins?: number;
+  wins?: number;
+  coinsEarned?: number;
+  playtime?: number; // s
+  bestBuild?: number; // s, 0 = none yet
+  spins?: number; // wheel spins taken
+  freeSpins?: number; // spins banked (codes, ads)
+  cashUntil?: number; // epoch ms the x2 boost runs to
+  pets?: SavedPet[];
+  equippedPet?: string | null; // a pet uid
+  trowels?: string[];
+  trowel?: string | null;
+  upgrades?: Record<string, number>; // id -> level
+  machines?: string[];
+  machine?: string;
+  classes?: string[];
+  className?: string;
+  codes?: string[]; // redeemed
+  tools?: string[];
+  tool?: string;
+  holdPlace?: boolean;
+  toss?: boolean;
+  housesBuilt?: number;
+  bricksLaid?: number;
+  offerCycle?: number;
+  hatched?: number;
+  videoOwned?: string[];
+  music?: boolean;
+  sfx?: boolean;
+  // Written by the server only, never by saveProgress: the free spin clock (spin.ts) and the daily
+  // reward streak (daily.ts).
+  nextFreeSpin?: number; // epoch ms
+  lastDaily?: number; // epoch ms of the last claim
+  dailyStreak?: number; // days claimed in a row
+  // Server only: checked scores (referee.ts) and video items (videoItems.ts).
+  scores?: import("./referee.js").Scores;
+  video?: import("./videoItems.js").VideoState;
   version: number;
   updatedAt: Date;
 }
 
-// One owned pet: its kind (client PETS.kinds key) and craft tier (index into PETS.tiers).
 export interface SavedPet {
-  kind: string;
-  tier: number;
-  equipped: boolean;
-  locked: boolean;
+  uid: string;
+  id: string; // client PETS key
 }
 
 let client: MongoClient | null = null;
@@ -70,10 +71,6 @@ export async function connectDb(): Promise<void> {
     // No dbName passed to .db() -- the injected URI already points at this game+channel's database.
     players = client.db().collection<PlayerDoc>("players");
     console.log("[db] connected to MongoDB");
-    // The leaderboards sort and count by these (leaderboard.ts).
-    for (const stat of LEADERBOARD_STATS) {
-      players.createIndex({ [stat]: -1 }).catch((err) => console.warn(`[db] index on ${stat} failed`, err));
-    }
   } catch (err) {
     console.warn("[db] connect failed -- player progress will not persist:", err);
     client = null;

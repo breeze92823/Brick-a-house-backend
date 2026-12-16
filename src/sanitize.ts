@@ -1,7 +1,4 @@
-import {
-  CURRENCY_MAX, REBIRTHS_MAX, DISTANCE_MAX, PLAY_SECONDS_MAX, OWNED_MAX, PETS_MAX, PET_TIERS_MAX,
-  PET_SLOTS_MAX, GIFTS_MAX, POTION_KINDS_MAX, POTION_COUNT_MAX, ID_PATTERN,
-} from "./constants.js";
+import { COUNT_MAX, CURRENCY_MAX, ID_PATTERN, OWNED_MAX, PETS_MAX, PLAY_SECONDS_MAX } from "./constants.js";
 import type { PlayerDoc, SavedPet } from "./db.js";
 
 export function finite(v: unknown): v is number {
@@ -18,82 +15,59 @@ function isObject(v: unknown): v is Record<string, unknown> {
 }
 const isId = (v: unknown): v is string => typeof v === "string" && ID_PATTERN.test(v);
 
-// Catalog ids (boats, engines, partners, trails): slug strings, no duplicates, bounded count.
+// Catalog ids: slug strings, no duplicates, bounded count.
 export function sanitizeIds(raw: unknown, max = OWNED_MAX): string[] {
   if (!Array.isArray(raw)) return [];
   return [...new Set(raw.filter(isId))].slice(0, max);
 }
 
-// Owned pets { kind, tier, equipped, locked }: slug kinds, integer tiers, at most PETS_MAX, and no
-// more than `slots` of them equipped (the extra ones are unequipped, never dropped).
-export function sanitizePets(raw: unknown, slots = PET_SLOTS_MAX): SavedPet[] {
+// Owned pets { uid, id }: slug ids, unique uids, at most PETS_MAX.
+export function sanitizePets(raw: unknown): SavedPet[] {
   if (!Array.isArray(raw)) return [];
-  const out: SavedPet[] = [];
-  let equipped = 0;
+  const out = new Map<string, SavedPet>();
   for (const p of raw) {
-    if (out.length >= PETS_MAX) break;
-    if (!isObject(p) || !isId(p.kind) || !Number.isInteger(p.tier) || (p.tier as number) < 0 || (p.tier as number) >= PET_TIERS_MAX) continue;
-    const on = p.equipped === true && equipped < slots;
-    if (on) equipped++;
-    out.push({ kind: p.kind, tier: p.tier as number, equipped: on, locked: p.locked === true });
+    if (out.size >= PETS_MAX) break;
+    if (isObject(p) && isId(p.uid) && isId(p.id)) out.set(p.uid, { uid: p.uid, id: p.id });
   }
-  return out;
+  return [...out.values()];
 }
 
-// Potion counts { id: n }: slug ids, whole non-negative counts, bounded kinds.
-function sanitizePotions(raw: unknown): Record<string, number> {
+// Upgrade levels { id: n }.
+function sanitizeLevels(raw: unknown): Record<string, number> {
   const out: Record<string, number> = {};
   if (!isObject(raw)) return out;
   for (const [id, n] of Object.entries(raw)) {
-    if (Object.keys(out).length >= POTION_KINDS_MAX) break;
-    if (isId(id) && finite(n)) out[id] = clampInt(n, POTION_COUNT_MAX);
+    if (Object.keys(out).length >= OWNED_MAX) break;
+    if (isId(id) && finite(n)) out[id] = clampInt(n, COUNT_MAX);
   }
   return out;
 }
 
-// One owned list + its equipped id. The equipped one must be owned ("" = none); when this save
-// doesn't carry the list, trust the id's shape only.
-function ownedPair(raw: Record<string, unknown>, out: Partial<PlayerDoc>, listKey: "boats" | "engines" | "partners" | "trails", idKey: "boat" | "engine" | "partner" | "trail") {
-  if (raw[listKey] !== undefined) out[listKey] = sanitizeIds(raw[listKey]);
-  const id = raw[idKey];
-  const owned = out[listKey];
-  if (id === "") out[idKey] = "";
-  else if (isId(id) && (!owned || owned.includes(id))) out[idKey] = id;
-}
+// The client's `profile` (save.js), by kind of value. nextFreeSpin, lastDaily and dailyStreak are
+// NOT here: the server owns them (spin.ts, daily.ts), so a save can't move them.
+const AMOUNTS = ["coins", "wins", "coinsEarned"] as const;
+const COUNTS = ["spins", "freeSpins", "housesBuilt", "bricksLaid", "hatched"] as const;
+const FLAGS = ["holdPlace", "toss", "music", "sfx"] as const;
+const LISTS = ["trowels", "machines", "classes", "codes", "tools", "videoOwned"] as const;
+const PICKS = ["equippedPet", "trowel", "machine", "className", "tool"] as const; // an id, or null = none
 
 // The game is client-authoritative -- no server-side gameplay validation. What IS enforced:
 // shape and bounds, so a malformed payload can never corrupt this player's own Mongo document.
 // A forged number can only ever affect the sender's own save.
 export function sanitizeProgress(raw: unknown): Partial<PlayerDoc> | null {
   if (!isObject(raw)) return null;
-  const out: Partial<PlayerDoc> = {};
-
-  if (finite(raw.trophies)) out.trophies = clampNum(raw.trophies, CURRENCY_MAX);
-  if (finite(raw.gems)) out.gems = clampNum(raw.gems, CURRENCY_MAX);
-  if (finite(raw.energy)) out.energy = clampNum(raw.energy, CURRENCY_MAX);
-  if (finite(raw.rebirths)) out.rebirths = clampInt(raw.rebirths, REBIRTHS_MAX);
-  if (typeof raw.autoRebirth === "boolean") out.autoRebirth = raw.autoRebirth;
-  if (finite(raw.bestDistance)) out.bestDistance = clampNum(raw.bestDistance, DISTANCE_MAX);
-  if (finite(raw.playtime)) out.playtime = clampInt(raw.playtime, PLAY_SECONDS_MAX);
-  if (finite(raw.lastSeen)) out.lastSeen = clampInt(raw.lastSeen, Date.now() + 10 * 60 * 1000);
-
-  ownedPair(raw, out, "boats", "boat");
-  ownedPair(raw, out, "engines", "engine");
-  ownedPair(raw, out, "partners", "partner");
-  ownedPair(raw, out, "trails", "trail");
-
-  if (finite(raw.petSlots)) out.petSlots = clampInt(raw.petSlots, PET_SLOTS_MAX, 1);
-  if (finite(raw.petStorage)) out.petStorage = clampInt(raw.petStorage, PETS_MAX, 1);
-  if (raw.pets !== undefined) out.pets = sanitizePets(raw.pets, out.petSlots ?? PET_SLOTS_MAX);
-  if (raw.eggsSeen !== undefined) out.eggsSeen = sanitizeIds(raw.eggsSeen);
-  if (raw.world === "" || isId(raw.world)) out.world = raw.world as string;
-  if (raw.worldsUnlocked !== undefined) out.worldsUnlocked = sanitizeIds(raw.worldsUnlocked);
-
-  if (finite(raw.giftTime)) out.giftTime = clampInt(raw.giftTime, PLAY_SECONDS_MAX);
-  if (raw.giftsClaimed !== undefined) {
-    const claimed = Array.isArray(raw.giftsClaimed) ? raw.giftsClaimed.filter((i): i is number => Number.isInteger(i) && i >= 0 && i < GIFTS_MAX) : [];
-    out.giftsClaimed = [...new Set(claimed)];
-  }
-  if (raw.potions !== undefined) out.potions = sanitizePotions(raw.potions);
-  return out;
+  const out: Record<string, unknown> = {};
+  for (const k of AMOUNTS) if (finite(raw[k])) out[k] = clampNum(raw[k] as number, CURRENCY_MAX);
+  for (const k of COUNTS) if (finite(raw[k])) out[k] = clampInt(raw[k] as number, COUNT_MAX);
+  for (const k of FLAGS) if (typeof raw[k] === "boolean") out[k] = raw[k];
+  for (const k of LISTS) if (raw[k] !== undefined) out[k] = sanitizeIds(raw[k]);
+  for (const k of PICKS) if (raw[k] === null || isId(raw[k])) out[k] = raw[k];
+  if (finite(raw.playtime)) out.playtime = clampNum(raw.playtime, PLAY_SECONDS_MAX);
+  if (finite(raw.bestBuild)) out.bestBuild = clampNum(raw.bestBuild, PLAY_SECONDS_MAX);
+  if (finite(raw.cashUntil)) out.cashUntil = clampNum(raw.cashUntil, Date.now() + PLAY_SECONDS_MAX * 1000);
+  if (finite(raw.offerCycle)) out.offerCycle = Math.floor(raw.offerCycle);
+  if (finite(raw.savedAt)) out.savedAt = clampNum(raw.savedAt, Number.MAX_SAFE_INTEGER);
+  if (raw.pets !== undefined) out.pets = sanitizePets(raw.pets);
+  if (raw.upgrades !== undefined) out.upgrades = sanitizeLevels(raw.upgrades);
+  return out as Partial<PlayerDoc>;
 }

@@ -1,54 +1,29 @@
-import { DAILY_DAYS } from "./constants.js";
+import { DAILY_COOLDOWN_MS, DAILY_DAYS, DAILY_RESET_MS } from "./constants.js";
 import type { PlayerDoc } from "./db.js";
 
-// Daily Reward (client src/daily.js): a 7-day calendar on the SERVER's clock (UTC days), so a
-// changed device clock can't unlock anything. Each new UTC day the player joins (or is online
-// through midnight) unlocks one more day, up to DAILY_DAYS; unlocked days stay claimable until
-// claimed (days need not be consecutive). Once all are claimed, the next new day starts a fresh
-// cycle at day 1. Unlike the rest of the save, the client never writes these fields:
-// claims go through the `claimDaily` message (WorldRoom.ts) and only then does the client grant
-// the reward.
+// Daily Reward (client DAILY in config.js) on the SERVER's clock: a claim every DAILY_COOLDOWN_MS,
+// walking through DAILY_DAYS rewards; a gap over DAILY_RESET_MS starts again at day 1. The client
+// never writes these fields: it asks (`claimDaily`) and only grants the reward on ok.
 export interface DailyState {
-  day: number; // days unlocked this cycle (0..DAILY_DAYS)
-  last: number; // UTC day index (utcDay) of the last unlock, -1 = never
-  claimed: number[]; // claimed day indexes (0-based) this cycle
+  lastDaily: number; // epoch ms of the last claim, 0 = never
+  dailyStreak: number; // days claimed in a row
 }
 
-const DAY_MS = 86_400_000;
-export const utcDay = (ms = Date.now()) => Math.floor(ms / DAY_MS);
-
-// The saved state from a player's doc (null / missing fields = a new player), bounded.
-export function readDaily(doc: Partial<PlayerDoc> | null): DailyState {
-  const day = Number.isInteger(doc?.dailyDay) ? Math.min(DAILY_DAYS, Math.max(0, doc!.dailyDay!)) : 0;
-  const last = Number.isInteger(doc?.dailyLast) ? doc!.dailyLast! : -1;
-  const raw = Array.isArray(doc?.dailyClaimed) ? doc!.dailyClaimed! : [];
-  const claimed = [...new Set(raw.filter((i) => Number.isInteger(i) && i >= 0 && i < day))].sort((a, b) => a - b);
-  return { day, last, claimed };
+export function readDaily(doc: Partial<PlayerDoc> | null, now = Date.now()): DailyState {
+  const last = Number(doc?.lastDaily);
+  const streak = Number(doc?.dailyStreak);
+  return {
+    lastDaily: Number.isFinite(last) && last > 0 ? Math.min(last, now) : 0,
+    dailyStreak: Number.isInteger(streak) && streak > 0 ? streak : 0,
+  };
 }
 
-// Unlocks today's day if it isn't yet. Returns true when the state changed (save it).
-export function rollDaily(s: DailyState, today = utcDay()): boolean {
-  if (s.last >= today) return false; // already rolled today (or the clock went back)
-  if (s.day === 0 || s.claimed.length >= DAILY_DAYS) {
-    s.day = 1;
-    s.claimed = [];
-  } else s.day = Math.min(DAILY_DAYS, s.day + 1);
-  s.last = today;
-  return true;
+// Claims today's reward: its day index (0-based), or -1 while it is still cooling down.
+export function claimDaily(s: DailyState, now = Date.now()): number {
+  if (now - s.lastDaily < DAILY_COOLDOWN_MS) return -1;
+  if (now - s.lastDaily > DAILY_RESET_MS) s.dailyStreak = 0;
+  const day = s.dailyStreak % DAILY_DAYS;
+  s.dailyStreak++;
+  s.lastDaily = now;
+  return day;
 }
-
-// Claims day `i` (0-based) if it is unlocked and unclaimed.
-export function claimDaily(s: DailyState, i: unknown): boolean {
-  if (!Number.isInteger(i) || (i as number) < 0 || (i as number) >= s.day || s.claimed.includes(i as number)) return false;
-  s.claimed.push(i as number);
-  s.claimed.sort((a, b) => a - b);
-  return true;
-}
-
-// What the client is sent: the state plus when the next UTC day starts (server clock).
-export function dailyView(s: DailyState, now = Date.now()) {
-  return { unlocked: s.day, claimed: [...s.claimed], nextAt: (utcDay(now) + 1) * DAY_MS, serverTime: now };
-}
-
-// The doc fields that store it.
-export const dailyFields = (s: DailyState) => ({ dailyDay: s.day, dailyLast: s.last, dailyClaimed: [...s.claimed] });

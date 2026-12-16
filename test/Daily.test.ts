@@ -4,35 +4,19 @@ import type { ColyseusTestServer } from "@colyseus/testing";
 import type appConfig from "../src/app.config.js";
 import { WorldState } from "../src/rooms/schema/WorldState.js";
 import { __setPlayersForTest } from "../src/db.js";
-import { DAILY_DAYS } from "../src/constants.js";
-import { claimDaily, readDaily, rollDaily, utcDay } from "../src/daily.js";
+import { DAILY_COOLDOWN_MS, DAILY_DAYS, DAILY_RESET_MS } from "../src/constants.js";
+import { claimDaily, readDaily } from "../src/daily.js";
 import { fakePlayers, sleep } from "./fakePlayers.js";
 import { testServer } from "./server.js";
 
 describe("daily reward rules", () => {
-  it("unlocks one day per new UTC day and starts over once every day is claimed", () => {
+  it("walks the streak with a cooldown and restarts after a gap", () => {
     const s = readDaily(null);
-    assert.ok(rollDaily(s, 100));
-    assert.deepStrictEqual(s, { day: 1, last: 100, claimed: [] });
-    assert.ok(!rollDaily(s, 100), "once per day");
-    assert.ok(rollDaily(s, 105), "days need not be consecutive");
-    assert.strictEqual(s.day, 2);
-    for (let d = 106; d < 120; d++) rollDaily(s, d);
-    assert.strictEqual(s.day, DAILY_DAYS, "capped while days are unclaimed");
-    for (let i = 0; i < DAILY_DAYS; i++) assert.ok(claimDaily(s, i));
-    assert.ok(rollDaily(s, 120));
-    assert.deepStrictEqual(s, { day: 1, last: 120, claimed: [] });
-  });
-
-  it("only claims unlocked, unclaimed days and bounds a stored state", () => {
-    const s = readDaily({ dailyDay: 2, dailyLast: 7, dailyClaimed: [0, 0, 5, -1, 1.5] as number[] });
-    assert.deepStrictEqual(s.claimed, [0]);
-    assert.ok(!claimDaily(s, 0), "already claimed");
-    assert.ok(!claimDaily(s, 2), "not unlocked yet");
-    assert.ok(!claimDaily(s, "1"));
-    assert.ok(claimDaily(s, 1));
-    assert.ok(!rollDaily(s, 6), "a clock going back unlocks nothing");
-    assert.strictEqual(readDaily({ dailyDay: 99 }).day, DAILY_DAYS);
+    let now = 1_000_000_000_000;
+    for (let i = 0; i <= DAILY_DAYS; i++, now += DAILY_COOLDOWN_MS) assert.strictEqual(claimDaily(s, now), i % DAILY_DAYS);
+    assert.strictEqual(claimDaily(s, now - 1), -1, "still cooling down");
+    assert.strictEqual(claimDaily(s, now + DAILY_RESET_MS), 0, "the streak broke");
+    assert.strictEqual(readDaily({ lastDaily: 9e15 }, 500).lastDaily, 500, "a future claim is capped");
   });
 });
 
@@ -42,41 +26,33 @@ describe("daily reward room", () => {
   beforeEach(async () => await colyseus.cleanup());
   afterEach(() => __setPlayersForTest(null));
 
-  it("unlocks today on join, stores claims and refuses a second claim", async () => {
-    const today = utcDay();
-    const fake = fakePlayers([{ _id: "d1", dailyDay: 1, dailyLast: today - 1, dailyClaimed: [0], version: 1, updatedAt: new Date() }]);
+  it("stores a claim, refuses a second one and ignores a save's streak", async () => {
+    const fake = fakePlayers([{ _id: "d1", lastDaily: Date.now() - DAILY_COOLDOWN_MS - 1000, dailyStreak: 1, savedAt: 1, version: 1, updatedAt: new Date() }]);
     __setPlayersForTest(fake);
     const room = await colyseus.createRoom<WorldState>("world", {});
     const c = await colyseus.connectTo(room, { userId: "d1" });
-    let daily: any = null;
+    let progress: any = null;
     const results: any[] = [];
-    c.onMessage("progress", () => {});
-    c.onMessage("daily", (m: any) => (daily = m));
+    c.onMessage("progress", (m: any) => (progress = m));
+    c.onMessage("saved", () => {});
     c.onMessage("dailyResult", (m: any) => results.push(m));
     fake.release();
     await sleep(150);
-    assert.strictEqual(daily?.unlocked, 2);
-    assert.deepStrictEqual(daily?.claimed, [0]);
-    assert.strictEqual(daily?.nextAt, (today + 1) * 86_400_000);
-    assert.strictEqual((fake.docs.get("d1") as any).dailyLast, today);
+    assert.strictEqual(progress?.dailyStreak, 1);
 
-    c.send("claimDaily", { day: 1 });
-    c.send("claimDaily", { day: 1 });
-    c.send("claimDaily", { day: 2 });
+    c.send("claimDaily");
+    c.send("claimDaily");
     await sleep(150);
-    // The good claim answers after its write, so the refusals may come first.
-    assert.strictEqual(results.length, 3);
     assert.deepStrictEqual(results.filter((r) => r.ok).map((r) => r.day), [1]);
-    assert.deepStrictEqual((fake.docs.get("d1") as any).dailyClaimed, [0, 1]);
+    assert.strictEqual(results.filter((r) => r.reason === "locked").length, 1);
+    assert.strictEqual((fake.docs.get("d1") as any).dailyStreak, 2);
 
-    // saveProgress can't touch the server-owned fields.
-    c.send("saveProgress", { trophies: 1, dailyDay: 7, dailyClaimed: [] });
+    c.send("saveProgress", { coins: 1, dailyStreak: 6, lastDaily: 0 });
     await sleep(150);
-    assert.strictEqual((fake.docs.get("d1") as any).dailyDay, 2);
-    assert.deepStrictEqual((fake.docs.get("d1") as any).dailyClaimed, [0, 1]);
+    assert.strictEqual((fake.docs.get("d1") as any).dailyStreak, 2);
   });
 
-  it("gives a guest a session-only calendar", async () => {
+  it("gives a guest a session-only streak", async () => {
     const fake = fakePlayers();
     __setPlayersForTest(fake);
     fake.release();
@@ -84,12 +60,11 @@ describe("daily reward room", () => {
     const c = await colyseus.connectTo(room, { userId: "guest-q" });
     let result: any = null;
     c.onMessage("noProgress", () => {});
-    c.onMessage("daily", () => {});
     c.onMessage("dailyResult", (m: any) => (result = m));
     await sleep(150);
-    c.send("claimDaily", { day: 0 });
+    c.send("claimDaily");
     await sleep(150);
-    assert.strictEqual(result?.ok, true);
+    assert.deepStrictEqual([result?.ok, result?.day], [true, 0]);
     assert.strictEqual(fake.docs.size, 0, "a guest is never written");
   });
 });
