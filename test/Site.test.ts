@@ -3,14 +3,14 @@ import type { ColyseusTestServer } from "@colyseus/testing";
 
 import type appConfig from "../src/app.config.js";
 import { WorldState } from "../src/rooms/schema/WorldState.js";
-import { LOBBY_FULL_MS, SITE_AFK_DROP_MS, SITE_AFK_WARN_MS, SITE_NOBODY, SITE_STACK_MAX } from "../src/constants.js";
-import { checkIdle, createSite, lay, leaveSite, rebuild, rewards, setPlan, smash, stackDrop, stackTake, touch } from "../src/site.js";
+import { LOBBY_FULL_MS, SITE_REJOIN_MS, SITE_AFK_DROP_MS, SITE_AFK_WARN_MS, SITE_NOBODY, SITE_STACK_MAX } from "../src/constants.js";
+import { abandoned, checkIdle, createSite, rejoinSite, lay, leaveSite, rebuild, rewards, setPlan, smash, stackDrop, stackTake, touch } from "../src/site.js";
 import { sleep } from "./fakePlayers.js";
 import { testServer } from "./server.js";
 
 // 12 pieces: layer ends 4, 8, 12; stage 0 = the first layer, stage 1 = the other two.
 const PLAN = { pieces: 12, layers: [4, 8, 12], stages: [4, 12] };
-const crew = (...ids: string[]) => ids.map((id) => ({ id, name: id.toUpperCase() }));
+const crew = (...ids: string[]) => ids.map((id) => ({ id, name: id.toUpperCase(), key: `key-${id}` }));
 
 function build(...ids: string[]) {
   const { site, rt } = createSite("team1", "villa", "hard", crew(...ids), 0);
@@ -36,6 +36,32 @@ describe("site rules", () => {
     assert.strictEqual(site.phase, "building");
     assert.strictEqual(setPlan(site, rt, PLAN), null, "a teammate's matching plan is fine");
     assert.strictEqual(setPlan(site, rt, { pieces: 12, layers: [6, 12], stages: [12] }), "plan");
+  });
+
+  it("gives a dropped player their slot back on a new session", () => {
+    const { site, rt } = build("a");
+    assert.strictEqual(lay(site, rt, "a", { id: 0 }, 100).denied, null);
+    // The connection drops past the reconnect window: the site waits for them.
+    assert.strictEqual(leaveSite(site, rt, "a", 1000, false), false);
+    assert.strictEqual(lay(site, rt, "a2", { id: 1 }, 2000).denied, "member");
+    assert.strictEqual(rejoinSite(site, rt, "a2", "key-someone-else", 2000), -1);
+    assert.strictEqual(rejoinSite(site, rt, "a2", "key-a", 2000), 0);
+    assert.deepStrictEqual([...site.owners].slice(1), [0, 0, 0], "the open pieces are theirs again");
+    assert.strictEqual(lay(site, rt, "a2", { id: 1 }, 2100).denied, null);
+    assert.deepStrictEqual([...site.laid], [0, 1], "nothing laid is lost");
+    // Nobody comes back: deleted once SITE_REJOIN_MS has passed.
+    leaveSite(site, rt, "a2", 5000, false);
+    assert.strictEqual(abandoned(site, rt, 5000 + SITE_REJOIN_MS - 1), false);
+    assert.strictEqual(abandoned(site, rt, 5000 + SITE_REJOIN_MS), true);
+  });
+
+  it("takes a slot over from a stale session of the same player, never after leaving on purpose", () => {
+    const { site, rt } = build("a", "b");
+    assert.strictEqual(rejoinSite(site, rt, "a2", "key-a", 0), 0, "the old seat is still listed");
+    assert.strictEqual(site.crew[0], "a2");
+    assert.strictEqual(leaveSite(site, rt, "b", 0, true), false);
+    assert.strictEqual(rejoinSite(site, rt, "b2", "key-b", 0), -1, "b went back to the hub");
+    assert.strictEqual(leaveSite(site, rt, "a2", 0, true), true, "nobody left who could come back");
   });
 
   it("keeps a Team Stack: drops fill it up to the cap, takes pay the droppers back", () => {

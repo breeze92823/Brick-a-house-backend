@@ -44,6 +44,7 @@ export interface PlayerDoc {
   shinies?: number; // shiny bricks laid, all time (quests)
   dropped?: number; // bricks dropped on a Team Stack, all time (quests)
   stars?: number; // house rating stars earned, all time (quests)
+  tutorial?: number; // build-site tutorial steps finished (the client's TUTORIAL.steps length = done)
   questRound?: number[]; // per quest slot: how many quests of that slot were claimed
   questBase?: number[]; // per quest slot: the stat's value when its current quest began
   // Written by the server only, never by saveProgress: the free spin clock (spin.ts) and the daily

@@ -8,6 +8,7 @@ import {
   SITE_MAX_PIECES,
   SITE_MAX_STAGES,
   SITE_NOBODY,
+  SITE_REJOIN_MS,
   SITE_SHARED,
   SITE_STACK_MAX,
   SITE_STACK_MOVE_MAX,
@@ -41,9 +42,12 @@ export type Runtime = {
   lastLay: number[]; // per crew slot: last accepted lay (server ms)
   warned: boolean[]; // per crew slot: got the AFK warning since its last action
   stackBy: number[]; // the Team Stack's bricks by who dropped them (crew slot), oldest first
+  keys: string[]; // per crew slot: the member's account key (the id they joined with), to rejoin after a dropped connection
+  left: boolean[]; // per crew slot: left on purpose (back to the hub): never rejoined
+  emptySince: number; // server ms nobody has been present since (0 = someone is here)
 };
 
-export function createSite(id: string, house: string, difficulty: string, crew: { id: string; name: string }[], now: number): { site: SiteState; rt: Runtime } {
+export function createSite(id: string, house: string, difficulty: string, crew: { id: string; name: string; key?: string }[], now: number): { site: SiteState; rt: Runtime } {
   const site = new SiteState();
   site.id = id;
   site.house = house;
@@ -55,7 +59,7 @@ export function createSite(id: string, house: string, difficulty: string, crew: 
     site.afk.push(false);
     site.counts.push(0);
   }
-  const rt: Runtime = { layerEnds: [], laidFlags: new Uint8Array(0), lastAct: crew.map(() => now), lastLay: crew.map(() => 0), warned: crew.map(() => false), stackBy: [] };
+  const rt: Runtime = { layerEnds: [], laidFlags: new Uint8Array(0), lastAct: crew.map(() => now), lastLay: crew.map(() => 0), warned: crew.map(() => false), stackBy: [], keys: crew.map((m) => m.key ?? ""), left: crew.map(() => false), emptySince: 0 };
   return { site, rt };
 }
 
@@ -203,13 +207,45 @@ export function touch(site: SiteState, rt: Runtime, slot: number, now: number) {
 
 // A member leaves the site (back to the hub, or gone). Returns true when nobody is left (the
 // caller deletes the site).
-export function leaveSite(site: SiteState, rt: Runtime, sessionId: string): boolean {
+// A member's session leaves the site. `deliberate` = back to the hub (or another team): the slot is
+// gone for good. Otherwise (a dropped connection) the slot waits SITE_REJOIN_MS for the same player
+// to come back on a new session (`rejoinSite`), so their house and their share are not lost.
+// Returns true when the site should be deleted now (nobody here and nobody can come back).
+export function leaveSite(site: SiteState, rt: Runtime, sessionId: string, now = 0, deliberate = true): boolean {
   const slot = slotOf(site, sessionId);
-  if (slot < 0) return present(site).length === 0;
+  if (slot < 0) return present(site).length === 0 && !rejoinable(site, rt);
   site.crew[slot] = "";
-  if (present(site).length === 0) return true;
+  if (deliberate) rt.left[slot] = true;
+  if (present(site).length === 0) {
+    if (!rejoinable(site, rt)) return true;
+    rt.emptySince = now;
+    return false;
+  }
   reassignFrom(site, rt, slot);
   return false;
+}
+
+// Someone gone (not on purpose) who could still come back.
+const rejoinable = (site: SiteState, rt: Runtime) => site.crew.some((id, i) => !id && !rt.left[i] && !!rt.keys[i]);
+
+// A member back on a new session (their connection dropped and the old seat was lost): `key` is the
+// id they joined with. Takes back their slot (also from a stale session of theirs that is still
+// listed) and re-splits the open pieces of the current stage. Returns the slot, or -1.
+export function rejoinSite(site: SiteState, rt: Runtime, sessionId: string, key: string, now: number): number {
+  if (!key || slotOf(site, sessionId) >= 0) return slotOf(site, sessionId);
+  const slot = rt.keys.findIndex((k, i) => k === key && !rt.left[i]);
+  if (slot < 0) return -1;
+  site.crew[slot] = sessionId;
+  site.afk[slot] = false;
+  rt.emptySince = 0;
+  touch(site, rt, slot, now);
+  if (site.phase === "building") assignStage(site, rt);
+  return slot;
+}
+
+// A site nobody came back to within SITE_REJOIN_MS: delete it.
+export function abandoned(site: SiteState, rt: Runtime, now: number): boolean {
+  return present(site).length === 0 && rt.emptySince > 0 && now - rt.emptySince >= SITE_REJOIN_MS;
 }
 
 // Idle checks, from the room clock: `warn` = slots to warn now, `dropped` = slots whose pieces

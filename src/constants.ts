@@ -78,6 +78,9 @@ export const SITE_NOBODY = 254; // owner of a piece nobody is assigned (no activ
 // Idle members: warned after SITE_AFK_WARN_MS without a lay or `siteBusy`, and their open pieces
 // handed to the others after SITE_AFK_DROP_MS (they rejoin the split at the next stage once active).
 export const SITE_AFK_WARN_MS = 45_000;
+// A member whose connection drops (past the room's reconnect window, or a fresh join on the same
+// account) may take their slot back for this long; a site nobody is in is kept that long too.
+export const SITE_REJOIN_MS = 180_000;
 export const SITE_AFK_DROP_MS = 90_000;
 // A member whose share of the laid pieces reaches this fraction of an even split gets the full reward.
 export const SITE_FULL_SHARE = 0.6;

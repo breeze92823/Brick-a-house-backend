@@ -13,7 +13,7 @@ import { claimDaily, readDaily, type DailyState } from "../daily.js";
 import { applyAvatar, applyLoadout, applyPose } from "../presence.js";
 import { claim, configure, due, join, leave, lobbyOf, type Denied } from "../lobby.js";
 import type { LobbyState, SiteState } from "./schema/WorldState.js";
-import { checkIdle, createSite, lay, leaveSite, rebuild, rewards, setPlan, slotOf, smash, stackDrop, stackTake, touch, type Runtime } from "../site.js";
+import { abandoned, checkIdle, createSite, lay, leaveSite, rebuild, rejoinSite, rewards, setPlan, slotOf, smash, stackDrop, stackTake, touch, type Runtime } from "../site.js";
 
 function sanitizeName(raw: unknown): string {
   return typeof raw === "string" ? raw.slice(0, NAME_MAX) : "";
@@ -40,6 +40,9 @@ export class WorldRoom extends Room<{ state: WorldState }> {
 
   // teamId -> the site's server-only bookkeeping (site.ts Runtime).
   private siteRt = new Map<string, Runtime>();
+  // sessionId -> the id the client joined with (Bloxity or guest id, unverified): only used to give a
+  // player back their team slot when they come back on a new session (site.ts rejoinSite).
+  private joinKeys = new Map<string, string>();
 
   // sessionIds that already got a progress/noProgress answer for their current identity.
   private identified = new Set<string>();
@@ -224,6 +227,18 @@ export class WorldRoom extends Room<{ state: WorldState }> {
     },
     // `siteLeave`: back to the hub. Their open pieces go to the others.
     siteLeave: (client: Client) => this.leaveSites(client.sessionId),
+    // `siteRejoin` { teamId }: back on a new session (the connection dropped) while still at the
+    // team's build: takes the player's slot back. Refused with `siteDenied` { reason: "gone" }.
+    siteRejoin: (client: Client, msg: { teamId?: unknown }) => {
+      const site = typeof msg?.teamId === "string" ? this.state.sites.get(msg.teamId) : undefined;
+      const rt = site && this.siteRt.get(site.id);
+      const key = this.joinKeys.get(client.sessionId) ?? "";
+      if (!site || !rt || rejoinSite(site, rt, client.sessionId, key, Date.now()) < 0) return client.send("siteDenied", { reason: "gone" });
+      // Any other site this session was in (it can only be in one).
+      this.state.sites.forEach((other) => {
+        if (other !== site && slotOf(other, client.sessionId) >= 0) this.leaveSites(client.sessionId, true, other.id);
+      });
+    },
     // `smash` / `rebuild`: the finished house comes down for everyone / a fresh build starts.
     smash: (client: Client) => {
       const s = this.siteOf(client.sessionId);
@@ -270,6 +285,7 @@ export class WorldRoom extends Room<{ state: WorldState }> {
     applyLoadout(p, options?.loadout);
     applyAvatar(p, options);
     this.state.players.set(client.sessionId, p);
+    if (typeof options?.userId === "string" && options.userId) this.joinKeys.set(client.sessionId, options.userId.slice(0, 128));
     client.send("clock", { serverTime: Date.now() }); // lobby countdowns are in server ms
     client.send("events", { knobs: eventKnobs() });
     void this.authenticate(client, p, options?.token, options?.userId);
@@ -297,14 +313,16 @@ export class WorldRoom extends Room<{ state: WorldState }> {
     try {
       await this.allowReconnection(client, RECONNECT_SECONDS);
     } catch {
-      this.forgetSession(client.sessionId);
+      this.forgetSession(client.sessionId, false); // they may still come back on a new session
     }
   }
 
-  // Drops a session's per-connection bookkeeping.
-  private forgetSession(sessionId: string) {
+  // Drops a session's per-connection bookkeeping. `deliberate` = they left on purpose: their team
+  // slot is gone for good; otherwise it waits for them (site.ts rejoinSite).
+  private forgetSession(sessionId: string, deliberate = true) {
     this.leaveLobby(sessionId);
-    this.leaveSites(sessionId);
+    this.leaveSites(sessionId, deliberate);
+    this.joinKeys.delete(sessionId);
     this.state.players.delete(sessionId);
     this.userIds.delete(sessionId);
     this.identified.delete(sessionId);
@@ -350,7 +368,7 @@ export class WorldRoom extends Room<{ state: WorldState }> {
       const { site, rt } = createSite(start.teamId, l.pad, l.difficulty, start.members, now);
       this.state.sites.set(start.teamId, site);
       this.siteRt.set(start.teamId, rt);
-      this.sendTo(l.members, "startGame", start);
+      this.sendTo(l.members, "startGame", { ...start, members: start.members.map(({ id, name }) => ({ id, name })) }); // join keys stay on the server
     }
   }
 
@@ -363,10 +381,10 @@ export class WorldRoom extends Room<{ state: WorldState }> {
     return found && rt ? { site: found, rt } : null;
   }
 
-  private leaveSites(sessionId: string) {
-    const s = this.siteOf(sessionId);
-    if (!s) return;
-    if (leaveSite(s.site, s.rt, sessionId)) {
+  private leaveSites(sessionId: string, deliberate = true, teamId = "") {
+    const s = teamId ? { site: this.state.sites.get(teamId)!, rt: this.siteRt.get(teamId)! } : this.siteOf(sessionId);
+    if (!s?.site || !s.rt) return;
+    if (leaveSite(s.site, s.rt, sessionId, Date.now(), deliberate)) {
       this.state.sites.delete(s.site.id);
       this.siteRt.delete(s.site.id);
     }
@@ -384,6 +402,11 @@ export class WorldRoom extends Room<{ state: WorldState }> {
     this.state.sites.forEach((site) => {
       const rt = this.siteRt.get(site.id);
       if (!rt) return;
+      if (abandoned(site, rt, now)) {
+        this.state.sites.delete(site.id);
+        this.siteRt.delete(site.id);
+        return;
+      }
       const { warn, dropped } = checkIdle(site, rt, now);
       for (const slot of warn) this.sendTo([site.crew[slot]], "afkWarn", { seconds: Math.round((SITE_AFK_DROP_MS - SITE_AFK_WARN_MS) / 1000) });
       for (const slot of dropped) this.sendTo([site.crew[slot]], "afkDropped", {});
@@ -392,7 +415,7 @@ export class WorldRoom extends Room<{ state: WorldState }> {
 
   private startMessage(l: LobbyState, now: number) {
     const teamId = Math.random().toString(36).slice(2, 10).padEnd(8, "0");
-    const members = l.members.map((id) => ({ id, name: this.state.players.get(id)?.username || "Player" }));
+    const members = l.members.map((id) => ({ id, name: this.state.players.get(id)?.username || "Player", key: this.joinKeys.get(id) ?? "" }));
     return { pad: l.pad, teamId, difficulty: l.difficulty, members, serverTime: now };
   }
 
@@ -419,7 +442,7 @@ export class WorldRoom extends Room<{ state: WorldState }> {
       // allowReconnection in onLeave).
       for (const [sid, uid] of this.userIds) {
         if (sid === client.sessionId || uid !== userId) continue;
-        this.forgetSession(sid);
+        this.forgetSession(sid, false); // the same player: their team slot waits for this session (siteRejoin)
         const stale = this.clients.find((c) => c.sessionId === sid);
         if (stale) {
           try {

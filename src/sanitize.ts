@@ -46,7 +46,7 @@ function sanitizeLevels(raw: unknown): Record<string, number> {
 // The client's `profile` (save.js), by kind of value. nextFreeSpin, lastDaily and dailyStreak are
 // NOT here: the server owns them (spin.ts, daily.ts), so a save can't move them.
 const AMOUNTS = ["coins", "wins", "coinsEarned"] as const;
-const COUNTS = ["spins", "freeSpins", "housesBuilt", "bricksLaid", "hatched", "rebirths", "perfects", "shinies", "dropped", "stars"] as const;
+const COUNTS = ["spins", "freeSpins", "housesBuilt", "bricksLaid", "hatched", "rebirths", "perfects", "shinies", "dropped", "stars", "tutorial"] as const;
 const QUEST_SLOTS = 3; // client QUESTS: three quests at a time (questRound / questBase per slot)
 const FLAGS = ["holdPlace", "toss", "music", "sfx"] as const;
 const LISTS = ["trowels", "machines", "classes", "codes", "tools", "videoOwned"] as const;
