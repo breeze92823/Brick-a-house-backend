@@ -396,7 +396,7 @@ export class WorldRoom extends Room<{ state: WorldState }> {
     for (const r of rewards(site)) this.sendTo([r.sessionId], "siteComplete", { full: r.full, share: r.share, laid: r.laid, total, rebuilds: site.rebuilds });
   }
 
-  // Idle members: `afkWarn` { seconds } once, then `afkDropped` when their pieces are handed out.
+  // Idle members: `afkWarn` { seconds } once, then `afkDropped` when they are marked AFK.
   private tickSites() {
     const now = Date.now();
     this.state.sites.forEach((site) => {
@@ -446,7 +446,10 @@ export class WorldRoom extends Room<{ state: WorldState }> {
         const stale = this.clients.find((c) => c.sessionId === sid);
         if (stale) {
           try {
-            stale.leave(CloseCode.CONSENTED);
+            // `replaced` tells that tab why, so it waits for its player instead of reconnecting at
+            // once and evicting this session in turn (two tabs taking the account back and forth).
+            stale.send("replaced", {});
+            stale.leave(CloseCode.CONSENTED, "replaced");
           } catch {
             // Already gone -- nothing to clean up.
           }

@@ -54,12 +54,12 @@ export const SiteState = schema(
     phase: t.string().default("waiting"), // "waiting" (no plan yet) | "building" | "done" | "smashed"
     crew: t.array("string"), // sessionIds in team order; "" once that member has left
     names: t.array("string"), // display names, kept after a member leaves (for the end panel)
-    afk: t.array("boolean"), // per crew slot: idle, left out of the split until active again
+    afk: t.array("boolean"), // per crew slot: idle (shown to the team) until active again
     counts: t.array("uint16"), // per crew slot: pieces laid this build
     pieces: t.uint16().default(0), // total pieces in the plan
     stageEnds: t.array("uint16"), // piece index each stage ends at (exclusive), last = pieces
     stage: t.uint16().default(0), // current stage (== stageEnds.length once done)
-    owners: t.array("uint8"), // per piece of the current stage (index - stage start): crew slot, SITE_SHARED or SITE_NOBODY
+    owners: t.array("uint8"), // unused, always empty: anyone may lay any open piece (kept so older clients still decode)
     laid: t.array("uint16"), // piece ids in the order they were laid
     laidBy: t.array("uint8"), // crew slot per laid piece
     kinds: t.array("uint8"), // brick kind per laid piece (0 plain .. 3 rainbow)

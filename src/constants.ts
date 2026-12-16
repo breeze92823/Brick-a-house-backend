@@ -73,10 +73,8 @@ export const SITE_MAX_LAYERS = 400;
 export const SITE_MAX_STAGES = 400; // the client gates layer by layer: its layer ends are its stages
 export const SITE_LAY_MIN_MS = 15; // per member: faster lays are refused. The fastest kit lays every ~25 ms (0.34 s / x4 tool x1.4 class x2.4 machine), so this leaves room for timing jitter while a client still can't finish the house in one burst
 export const SITE_KINDS = 4; // brick kinds a lay may carry: 0 plain, 1 gold, 2 diamond, 3 rainbow
-export const SITE_SHARED = 255; // owner of a piece anyone in the team may lay (heavy pieces)
-export const SITE_NOBODY = 254; // owner of a piece nobody is assigned (no active member)
-// Idle members: warned after SITE_AFK_WARN_MS without a lay or `siteBusy`, and their open pieces
-// handed to the others after SITE_AFK_DROP_MS (they rejoin the split at the next stage once active).
+// Idle members: warned after SITE_AFK_WARN_MS without a lay or `siteBusy`, and marked AFK (shown to
+// the team) after SITE_AFK_DROP_MS until they act again.
 export const SITE_AFK_WARN_MS = 45_000;
 // A member whose connection drops (past the room's reconnect window, or a fresh join on the same
 // account) may take their slot back for this long; a site nobody is in is kept that long too.

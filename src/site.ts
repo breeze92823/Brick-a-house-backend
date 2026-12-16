@@ -7,22 +7,17 @@ import {
   SITE_MAX_LAYERS,
   SITE_MAX_PIECES,
   SITE_MAX_STAGES,
-  SITE_NOBODY,
   SITE_REJOIN_MS,
-  SITE_SHARED,
   SITE_STACK_MAX,
   SITE_STACK_MOVE_MAX,
 } from "./constants.js";
 import { SiteState } from "./rooms/schema/WorldState.js";
 
-// Shared build sites: every member of a team builds the same house, and every one of them must
-// help. The server owns which pieces are laid and who may lay which: each layer of the current
-// stage is split into one contiguous run per active member (a course is generated walking round
-// the walls, so a run is roughly a wall side), a piece is only accepted from its owner, and the
-// next stage opens only once every piece of this one is down. A member who leaves (or idles past
-// SITE_AFK_DROP_MS) has their open pieces handed to the others, so the house never waits for
-// someone who is gone. Pure rules over a SiteState and its private Runtime; WorldRoom.ts wires
-// them to messages and its clock, test/Site.test.ts covers them.
+// Shared build sites: every member of a team builds the same house. The server owns which pieces
+// are laid: any member may lay any open piece of the current stage (first come, first served), and
+// the next stage opens only once every piece of this one is down. Members idle past
+// SITE_AFK_DROP_MS are marked AFK (shown to the team). Pure rules over a SiteState and its private
+// Runtime; WorldRoom.ts wires them to messages and its clock, test/Site.test.ts covers them.
 
 // Refusals, sent back as `layDenied` { id, reason } / `siteDenied` { reason }.
 export type SiteDenied =
@@ -31,7 +26,6 @@ export type SiteDenied =
   | "phase" // not building (done / smashed), or nothing to smash / rebuild
   | "stage" // the piece isn't in the open stage (earlier = laid, later = locked)
   | "laid" // already laid
-  | "owner" // someone else's piece
   | "fast"; // faster than SITE_LAY_MIN_MS
 
 // Server-only bookkeeping per site (not synced).
@@ -66,12 +60,6 @@ export function createSite(id: string, house: string, difficulty: string, crew: 
 export const slotOf = (site: SiteState, sessionId: string) => (sessionId ? site.crew.indexOf(sessionId) : -1);
 const stageStart = (site: SiteState, s = site.stage) => (s === 0 ? 0 : site.stageEnds[s - 1]);
 const present = (site: SiteState) => site.crew.map((id, i) => (id ? i : -1)).filter((i) => i >= 0);
-// Who shares the work: present and not idle (everyone present if they all idle).
-function activeSlots(site: SiteState): number[] {
-  const here = present(site);
-  const active = here.filter((i) => !site.afk[i]);
-  return active.length ? active : here;
-}
 
 const isIncreasing = (a: unknown, last: number, max: number): a is number[] =>
   Array.isArray(a) &&
@@ -102,58 +90,7 @@ export function setPlan(site: SiteState, rt: Runtime, msg: unknown): SiteDenied 
   for (const e of stages) site.stageEnds.push(e);
   site.phase = "building";
   site.stage = 0;
-  assignStage(site, rt);
   return null;
-}
-
-// Splits every layer of the current stage between the active members: one contiguous run each,
-// in crew order. Laid pieces keep their owner (only open pieces matter).
-export function assignStage(site: SiteState, rt: Runtime) {
-  site.owners.clear();
-  if (site.stage >= site.stageEnds.length) return;
-  const start = stageStart(site);
-  const end = site.stageEnds[site.stage];
-  const slots = activeSlots(site);
-  const owners = new Array<number>(end - start).fill(SITE_NOBODY);
-  let a = start;
-  for (const e of rt.layerEnds) {
-    if (e <= start) continue;
-    const b = Math.min(e, end);
-    split(owners, start, a, b, slots, rt);
-    a = b;
-    if (b >= end) break;
-  }
-  for (const o of owners) site.owners.push(o);
-}
-
-// Owners of the open pieces in [a, b) (absolute ids), shared out in contiguous runs.
-function split(owners: number[], start: number, a: number, b: number, slots: number[], rt: Runtime) {
-  const open: number[] = [];
-  for (let i = a; i < b; i++) if (!rt.laidFlags[i]) open.push(i);
-  if (!slots.length) return;
-  open.forEach((id, k) => (owners[id - start] = slots[Math.floor((k * slots.length) / open.length)]));
-}
-
-// Hands a slot's open pieces in the current stage to the other active members (leave / AFK).
-function reassignFrom(site: SiteState, rt: Runtime, slot: number) {
-  if (site.phase !== "building" || site.stage >= site.stageEnds.length) return;
-  const start = stageStart(site);
-  const end = site.stageEnds[site.stage];
-  const slots = activeSlots(site).filter((i) => i !== slot);
-  const owners = [...site.owners];
-  let a = start;
-  for (const e of rt.layerEnds) {
-    if (e <= start) continue;
-    const b = Math.min(e, end);
-    const orphans: number[] = [];
-    for (let i = a; i < b; i++) if (!rt.laidFlags[i] && owners[i - start] === slot) orphans.push(i);
-    orphans.forEach((id, k) => (owners[id - start] = slots.length ? slots[Math.floor((k * slots.length) / orphans.length)] : SITE_NOBODY));
-    a = b;
-    if (b >= end) break;
-  }
-  owners.forEach((o, i) => {
-    if (site.owners[i] !== o) site.owners[i] = o;
-  });
 }
 
 // `lay` { id, kind }: the sender lays piece `id`. Returns the refusal, or null when laid.
@@ -170,8 +107,6 @@ export function lay(site: SiteState, rt: Runtime, sessionId: string, msg: unknow
   if (rt.laidFlags[piece]) return { denied: "laid" };
   const start = stageStart(site);
   if (piece < start || piece >= site.stageEnds[site.stage]) return { denied: "stage" };
-  const owner = site.owners[piece - start];
-  if (owner !== slot && owner !== SITE_SHARED) return { denied: "owner" };
   if (now - rt.lastLay[slot] < SITE_LAY_MIN_MS) return { denied: "fast" };
   const kind = Number.isInteger(m.kind) && (m.kind as number) >= 0 && (m.kind as number) < SITE_KINDS ? (m.kind as number) : 0;
 
@@ -190,23 +125,18 @@ export function lay(site: SiteState, rt: Runtime, sessionId: string, msg: unknow
   site.stage = site.stage + 1;
   if (site.stage >= site.stageEnds.length) {
     site.phase = "done";
-    site.owners.clear();
     return { denied: null, stageDone, houseDone: true };
   }
-  assignStage(site, rt);
   return { denied: null, stageDone };
 }
 
-// Any action (a lay, or `siteBusy` while grabbing bricks): clears idling. An idle member who comes
-// back rejoins the split at the next stage (their old pieces already went to the others).
+// Any action (a lay, or `siteBusy` while grabbing bricks): clears idling.
 export function touch(site: SiteState, rt: Runtime, slot: number, now: number) {
   rt.lastAct[slot] = now;
   rt.warned[slot] = false;
   if (site.afk[slot]) site.afk[slot] = false;
 }
 
-// A member leaves the site (back to the hub, or gone). Returns true when nobody is left (the
-// caller deletes the site).
 // A member's session leaves the site. `deliberate` = back to the hub (or another team): the slot is
 // gone for good. Otherwise (a dropped connection) the slot waits SITE_REJOIN_MS for the same player
 // to come back on a new session (`rejoinSite`), so their house and their share are not lost.
@@ -221,7 +151,6 @@ export function leaveSite(site: SiteState, rt: Runtime, sessionId: string, now =
     rt.emptySince = now;
     return false;
   }
-  reassignFrom(site, rt, slot);
   return false;
 }
 
@@ -230,7 +159,7 @@ const rejoinable = (site: SiteState, rt: Runtime) => site.crew.some((id, i) => !
 
 // A member back on a new session (their connection dropped and the old seat was lost): `key` is the
 // id they joined with. Takes back their slot (also from a stale session of theirs that is still
-// listed) and re-splits the open pieces of the current stage. Returns the slot, or -1.
+// listed). Returns the slot, or -1.
 export function rejoinSite(site: SiteState, rt: Runtime, sessionId: string, key: string, now: number): number {
   if (!key || slotOf(site, sessionId) >= 0) return slotOf(site, sessionId);
   const slot = rt.keys.findIndex((k, i) => k === key && !rt.left[i]);
@@ -239,7 +168,6 @@ export function rejoinSite(site: SiteState, rt: Runtime, sessionId: string, key:
   site.afk[slot] = false;
   rt.emptySince = 0;
   touch(site, rt, slot, now);
-  if (site.phase === "building") assignStage(site, rt);
   return slot;
 }
 
@@ -248,8 +176,7 @@ export function abandoned(site: SiteState, rt: Runtime, now: number): boolean {
   return present(site).length === 0 && rt.emptySince > 0 && now - rt.emptySince >= SITE_REJOIN_MS;
 }
 
-// Idle checks, from the room clock: `warn` = slots to warn now, `dropped` = slots whose pieces
-// were just handed out.
+// Idle checks, from the room clock: `warn` = slots to warn now, `dropped` = slots just marked AFK.
 export function checkIdle(site: SiteState, rt: Runtime, now: number): { warn: number[]; dropped: number[] } {
   const warn: number[] = [];
   const dropped: number[] = [];
@@ -258,10 +185,7 @@ export function checkIdle(site: SiteState, rt: Runtime, now: number): { warn: nu
     if (site.afk[slot]) continue;
     const idle = now - rt.lastAct[slot];
     if (idle >= SITE_AFK_DROP_MS) {
-      // Only when someone else can take over: a team left with idlers only keeps its split.
-      if (activeSlots(site).filter((i) => i !== slot && !site.afk[i]).length === 0) continue;
       site.afk[slot] = true;
-      reassignFrom(site, rt, slot);
       dropped.push(slot);
     } else if (idle >= SITE_AFK_WARN_MS && !rt.warned[slot]) {
       rt.warned[slot] = true;
@@ -340,6 +264,5 @@ export function rebuild(site: SiteState, rt: Runtime, sessionId: string, now: nu
   site.smashBy = "";
   site.stage = 0;
   site.phase = "building";
-  assignStage(site, rt);
   return null;
 }

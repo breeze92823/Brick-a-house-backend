@@ -3,7 +3,7 @@ import type { ColyseusTestServer } from "@colyseus/testing";
 
 import type appConfig from "../src/app.config.js";
 import { WorldState } from "../src/rooms/schema/WorldState.js";
-import { LOBBY_FULL_MS, SITE_REJOIN_MS, SITE_AFK_DROP_MS, SITE_AFK_WARN_MS, SITE_NOBODY, SITE_STACK_MAX } from "../src/constants.js";
+import { LOBBY_FULL_MS, SITE_REJOIN_MS, SITE_AFK_DROP_MS, SITE_AFK_WARN_MS, SITE_STACK_MAX } from "../src/constants.js";
 import { abandoned, checkIdle, createSite, rejoinSite, lay, leaveSite, rebuild, rewards, setPlan, smash, stackDrop, stackTake, touch } from "../src/site.js";
 import { sleep } from "./fakePlayers.js";
 import { testServer } from "./server.js";
@@ -46,7 +46,6 @@ describe("site rules", () => {
     assert.strictEqual(lay(site, rt, "a2", { id: 1 }, 2000).denied, "member");
     assert.strictEqual(rejoinSite(site, rt, "a2", "key-someone-else", 2000), -1);
     assert.strictEqual(rejoinSite(site, rt, "a2", "key-a", 2000), 0);
-    assert.deepStrictEqual([...site.owners].slice(1), [0, 0, 0], "the open pieces are theirs again");
     assert.strictEqual(lay(site, rt, "a2", { id: 1 }, 2100).denied, null);
     assert.deepStrictEqual([...site.laid], [0, 1], "nothing laid is lost");
     // Nobody comes back: deleted once SITE_REJOIN_MS has passed.
@@ -86,29 +85,23 @@ describe("site rules", () => {
     assert.strictEqual(stackDrop(site, rt, "a", { n: 1 }, 0), null, "only while building");
   });
 
-  it("splits every layer of the stage into one run per member", () => {
-    const { site } = build("a", "b");
-    assert.deepStrictEqual([...site.owners], [0, 0, 1, 1]);
-  });
-
-  it("only takes a member's own open pieces of the open stage, then opens the next", () => {
+  it("takes any open piece of the open stage from any member, then opens the next", () => {
     const { site, rt } = build("a", "b");
     let t = 1000;
     assert.strictEqual(lay(site, rt, "zz", { id: 0 }, (t += 1000)).denied, "member");
-    assert.strictEqual(lay(site, rt, "a", { id: 2 }, (t += 1000)).denied, "owner", "b's piece");
     assert.strictEqual(lay(site, rt, "a", { id: 5 }, (t += 1000)).denied, "stage", "the next stage is locked");
     assert.strictEqual(lay(site, rt, "a", { id: 99 }, (t += 1000)).denied, "stage");
     assert.strictEqual(lay(site, rt, "a", { id: 0, kind: 2 }, (t += 1000)).denied, null);
     assert.strictEqual(lay(site, rt, "a", { id: 1 }, t + 10).denied, "fast");
     assert.strictEqual(lay(site, rt, "a", { id: 0 }, (t += 1000)).denied, "laid");
-    assert.strictEqual(lay(site, rt, "a", { id: 1 }, (t += 1000)).denied, null);
+    assert.strictEqual(lay(site, rt, "b", { id: 1 }, (t += 1000)).denied, null, "anyone lays any piece");
     assert.strictEqual(lay(site, rt, "b", { id: 2 }, (t += 1000)).denied, null);
-    const r = lay(site, rt, "b", { id: 3, kind: 9 }, (t += 1000));
+    const r = lay(site, rt, "a", { id: 3, kind: 9 }, (t += 1000));
     assert.deepStrictEqual(r, { denied: null, stageDone: 0 });
     assert.strictEqual(site.stage, 1);
-    assert.deepStrictEqual([...site.owners], [0, 0, 1, 1, 0, 0, 1, 1], "both layers of stage 1 split");
+    assert.strictEqual(site.owners.length, 0, "no piece belongs to anyone");
     assert.deepStrictEqual([...site.laid], [0, 1, 2, 3]);
-    assert.deepStrictEqual([...site.laidBy], [0, 0, 1, 1]);
+    assert.deepStrictEqual([...site.laidBy], [0, 1, 1, 0]);
     assert.deepStrictEqual([...site.kinds], [2, 0, 0, 0], "a bad kind lays as plain");
     assert.deepStrictEqual([...site.counts], [2, 2]);
   });
@@ -117,7 +110,7 @@ describe("site rules", () => {
     const { site, rt } = build("a", "b");
     let t = 1000;
     for (let id = 0; id < 12; id++) {
-      const who = site.owners[id - (site.stage ? 4 : 0)] === 0 ? "a" : "b";
+      const who = id % 2 ? "b" : "a";
       const r = lay(site, rt, who, { id }, (t += 1000));
       assert.strictEqual(r.denied, null, `piece ${id}`);
       if (id === 11) assert.strictEqual(r.houseDone, true);
@@ -144,20 +137,18 @@ describe("site rules", () => {
     void rt;
   });
 
-  it("hands a leaver's open pieces to the others and ends when everyone is gone", () => {
+  it("keeps a leaver's slot empty and ends when everyone is gone", () => {
     const { site, rt } = build("a", "b", "c");
-    assert.deepStrictEqual([...site.owners], [0, 0, 1, 2]);
     assert.strictEqual(lay(site, rt, "b", { id: 2 }, 1000).denied, null);
     assert.strictEqual(leaveSite(site, rt, "c"), false);
     assert.strictEqual(site.crew[2], "", "the slot stays, empty");
-    assert.deepStrictEqual([...site.owners], [0, 0, 1, 0], "c's open piece went to a; b's laid piece keeps its owner");
     assert.strictEqual(lay(site, rt, "c", { id: 3 }, 2000).denied, "member");
+    assert.strictEqual(lay(site, rt, "a", { id: 3 }, 2000).denied, null, "the others lay what is left");
     leaveSite(site, rt, "a");
-    assert.deepStrictEqual([...site.owners], [1, 1, 1, 1]);
     assert.strictEqual(leaveSite(site, rt, "b"), true);
   });
 
-  it("warns an idle member, then hands their pieces on until they are back", () => {
+  it("warns an idle member, then marks them AFK until they are back", () => {
     const { site, rt } = build("a", "b");
     touch(site, rt, 0, 0);
     touch(site, rt, 1, 0);
@@ -168,25 +159,10 @@ describe("site rules", () => {
     touch(site, rt, 0, SITE_AFK_DROP_MS);
     assert.deepStrictEqual(checkIdle(site, rt, SITE_AFK_DROP_MS), { warn: [], dropped: [1] });
     assert.deepStrictEqual([...site.afk], [false, true]);
-    assert.deepStrictEqual([...site.owners], [0, 0, 0, 0]);
-    // b comes back: out of this stage's split, but in the next one.
+    // b comes back: active again, and can lay straight away.
     touch(site, rt, 1, SITE_AFK_DROP_MS + 5);
     assert.strictEqual(site.afk[1], false);
-    let t = SITE_AFK_DROP_MS + 100;
-    for (let id = 0; id < 4; id++) assert.strictEqual(lay(site, rt, "a", { id }, (t += 1000)).denied, null);
-    assert.deepStrictEqual([...site.owners], [0, 0, 1, 1, 0, 0, 1, 1]);
-  });
-
-  it("never drops a member nobody could take over from", () => {
-    const { site, rt } = build("a");
-    assert.deepStrictEqual(checkIdle(site, rt, SITE_AFK_DROP_MS * 3).dropped, []);
-    assert.deepStrictEqual([...site.owners], [0, 0, 0, 0]);
-  });
-
-  it("leaves pieces with nobody when no one is there", () => {
-    const { site, rt } = createSite("t", "villa", "normal", [], 0);
-    setPlan(site, rt, PLAN);
-    assert.deepStrictEqual([...site.owners], [SITE_NOBODY, SITE_NOBODY, SITE_NOBODY, SITE_NOBODY]);
+    assert.strictEqual(lay(site, rt, "b", { id: 0 }, SITE_AFK_DROP_MS + 100).denied, null);
   });
 
   it("smashes a finished house and rebuilds it", () => {
@@ -237,17 +213,15 @@ describe("site messages", () => {
     b.send("sitePlan", PLAN);
     await sleep(80);
     assert.strictEqual(site.phase, "building");
-    b.send("lay", { id: 0 }); // a's piece
+    b.send("lay", { id: 5 }); // a later layer: still locked
     await sleep(80);
-    assert.deepStrictEqual(denied, [{ id: 0, reason: "owner" }]);
+    assert.deepStrictEqual(denied, [{ id: 5, reason: "stage" }]);
 
     const done: any[] = [];
     a.onMessage("siteComplete", (m) => done.push(["a", m]));
     b.onMessage("siteComplete", (m) => done.push(["b", m]));
     for (let id = 0; id < 12; id++) {
-      const start = site.stage ? 4 : 0;
-      const owner = site.owners[id - start];
-      ;(owner === 0 ? a : b).send("lay", { id });
+      ;(id % 2 ? b : a).send("lay", { id });
       await sleep(SITE_LAY_GAP);
     }
     await sleep(100);
