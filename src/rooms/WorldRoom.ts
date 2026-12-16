@@ -13,7 +13,7 @@ import { claimDaily, readDaily, type DailyState } from "../daily.js";
 import { applyAvatar, applyLoadout, applyPose } from "../presence.js";
 import { claim, configure, due, join, leave, lobbyOf, type Denied } from "../lobby.js";
 import type { LobbyState, SiteState } from "./schema/WorldState.js";
-import { abandoned, checkIdle, createSite, lay, leaveSite, rebuild, rejoinSite, rewards, setPlan, slotOf, smash, stackDrop, stackTake, touch, type Runtime } from "../site.js";
+import { abandoned, checkIdle, createSite, lay, leaveSite, rebuild, rejoinSite, rewards, setAim, setPlan, slotOf, smash, stackDrop, stackTake, touch, type Runtime } from "../site.js";
 
 function sanitizeName(raw: unknown): string {
   return typeof raw === "string" ? raw.slice(0, NAME_MAX) : "";
@@ -211,6 +211,11 @@ export class WorldRoom extends Room<{ state: WorldState }> {
     siteBusy: (client: Client) => {
       const s = this.siteOf(client.sessionId);
       if (s) touch(s.site, s.rt, slotOf(s.site, client.sessionId), Date.now());
+    },
+    // `siteAim` { id }: the open piece the sender is aiming at (-1 = none), shown to teammates.
+    siteAim: (client: Client, msg: unknown) => {
+      const s = this.siteOf(client.sessionId);
+      if (s) setAim(s.site, client.sessionId, msg);
     },
     // Team Stack: `stackDrop` { n } answers `stackDropped` { n (accepted), asked }; `stackTake` { n }
     // answers `stackGot` { n }, and each teammate whose bricks were used gets `stackHelped` { n }.

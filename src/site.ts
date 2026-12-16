@@ -52,6 +52,7 @@ export function createSite(id: string, house: string, difficulty: string, crew: 
     site.names.push(m.name);
     site.afk.push(false);
     site.counts.push(0);
+    site.aims.push(-1);
   }
   const rt: Runtime = { layerEnds: [], laidFlags: new Uint8Array(0), lastAct: crew.map(() => now), lastLay: crew.map(() => 0), warned: crew.map(() => false), stackBy: [], keys: crew.map((m) => m.key ?? ""), left: crew.map(() => false), emptySince: 0 };
   return { site, rt };
@@ -130,6 +131,19 @@ export function lay(site: SiteState, rt: Runtime, sessionId: string, msg: unknow
   return { denied: null, stageDone };
 }
 
+// `siteAim` { id }: the open piece the sender is aiming at / heading for (-1 = none). Only shown to
+// teammates (their guide skips it, the hologram block takes the sender's colour); never a lock: any
+// member may still lay it. Returns false when ignored.
+export function setAim(site: SiteState, sessionId: string, msg: unknown): boolean {
+  const slot = slotOf(site, sessionId);
+  if (slot < 0) return false;
+  const raw = (msg as { id?: unknown } | null)?.id;
+  const id = site.phase === "building" && Number.isInteger(raw) && (raw as number) >= 0 && (raw as number) < site.pieces ? (raw as number) : -1;
+  while (site.aims.length < site.crew.length) site.aims.push(-1);
+  if (site.aims[slot] !== id) site.aims[slot] = id;
+  return true;
+}
+
 // Any action (a lay, or `siteBusy` while grabbing bricks): clears idling.
 export function touch(site: SiteState, rt: Runtime, slot: number, now: number) {
   rt.lastAct[slot] = now;
@@ -145,6 +159,7 @@ export function leaveSite(site: SiteState, rt: Runtime, sessionId: string, now =
   const slot = slotOf(site, sessionId);
   if (slot < 0) return present(site).length === 0 && !rejoinable(site, rt);
   site.crew[slot] = "";
+  if (slot < site.aims.length) site.aims[slot] = -1;
   if (deliberate) rt.left[slot] = true;
   if (present(site).length === 0) {
     if (!rejoinable(site, rt)) return true;
@@ -259,6 +274,7 @@ export function rebuild(site: SiteState, rt: Runtime, sessionId: string, now: nu
   site.laidBy.clear();
   site.kinds.clear();
   for (let i = 0; i < site.counts.length; i++) site.counts[i] = 0;
+  for (let i = 0; i < site.aims.length; i++) site.aims[i] = -1;
   for (const slot of present(site)) touch(site, rt, slot, now);
   site.rebuilds = Math.min(255, site.rebuilds + 1);
   site.smashBy = "";

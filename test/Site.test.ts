@@ -4,7 +4,7 @@ import type { ColyseusTestServer } from "@colyseus/testing";
 import type appConfig from "../src/app.config.js";
 import { WorldState } from "../src/rooms/schema/WorldState.js";
 import { LOBBY_FULL_MS, SITE_REJOIN_MS, SITE_AFK_DROP_MS, SITE_AFK_WARN_MS, SITE_STACK_MAX } from "../src/constants.js";
-import { abandoned, checkIdle, createSite, rejoinSite, lay, leaveSite, rebuild, rewards, setPlan, smash, stackDrop, stackTake, touch } from "../src/site.js";
+import { abandoned, checkIdle, createSite, rejoinSite, lay, leaveSite, rebuild, rewards, setAim, setPlan, smash, stackDrop, stackTake, touch } from "../src/site.js";
 import { sleep } from "./fakePlayers.js";
 import { testServer } from "./server.js";
 
@@ -36,6 +36,23 @@ describe("site rules", () => {
     assert.strictEqual(site.phase, "building");
     assert.strictEqual(setPlan(site, rt, PLAN), null, "a teammate's matching plan is fine");
     assert.strictEqual(setPlan(site, rt, { pieces: 12, layers: [6, 12], stages: [12] }), "plan");
+  });
+
+  it("shares each member's aim with the team, never as a lock", () => {
+    const { site, rt } = build("a", "b");
+    assert.deepStrictEqual([...site.aims], [-1, -1]);
+    assert.ok(setAim(site, "a", { id: 2 }));
+    assert.ok(setAim(site, "b", { id: 2 }), "two members may aim at the same piece");
+    assert.deepStrictEqual([...site.aims], [2, 2]);
+    assert.strictEqual(lay(site, rt, "b", { id: 2 }, 100).denied, null, "an aim never blocks a teammate");
+    for (const bad of [{ id: 99 }, { id: -5 }, { id: 1.5 }, null]) {
+      setAim(site, "a", bad);
+      assert.strictEqual(site.aims[0], -1, JSON.stringify(bad));
+    }
+    assert.strictEqual(setAim(site, "zz", { id: 1 }), false, "not a member");
+    setAim(site, "a", { id: 3 });
+    leaveSite(site, rt, "a", 200);
+    assert.strictEqual(site.aims[0], -1, "a leaver's aim is cleared");
   });
 
   it("gives a dropped player their slot back on a new session", () => {

@@ -66,6 +66,7 @@ export const SiteState = schema(
     rebuilds: t.uint8().default(0), // how many times this team smashed and rebuilt
     smashBy: t.string().default(""), // sessionId that swung the wrecking ball
     stack: t.uint16().default(0), // plain bricks on the Team Stack pallet by the house (stackDrop / stackTake)
+    aims: t.array("int16"), // per crew slot: the open piece id that member is aiming at (-1 = none; `siteAim`), drawn in their colour by teammates
   },
   "SiteState",
 );
